@@ -14,7 +14,16 @@ Do not expect versioning, a changelog, or backward-compatibility guarantees.
 
 ## Verified matrix
 
-Last live smoke check: `2026-08-21`.
+Bridge 0.2.2 was verified on 2026-12-05:
+
+- macOS 15.8.1 and BB 0.51.0 with plugin 0.1.1 transcribed synthetic Russian
+  WebM/Opus and M4A/AAC through the configured BB voice service.
+- Linux ARM64 and x86_64 passed the wheel and boundary checks on Python 3.11.
+- Native Windows 11 x64 passed the wheel, app-server pipe and BB cancellation
+  checks on Python 3.14 and Node.js 22, using test responses.
+
+The 0.2.2 checks used existing OAuth on macOS and simulated expiration during
+boundary tests. The earlier live OAuth refresh baseline follows.
 
 | Component | Verified version or form |
 | --- | --- |
@@ -48,12 +57,16 @@ this newer CLI was not forced. The endpoint contract below did not change.
 | Body | `multipart/form-data` |
 | File field | `file` |
 | Success response | JSON object with string field `text` |
-| OAuth refresh | Codex app-server stdio handshake: `initialize` → `initialized` → `account/read` with `refreshToken: true` |
+| OAuth refresh | Codex app-server stdio handshake in the selected file-backed profile. The bridge retries once after the access token changes for the same account. |
 
 The bridge supports only `cli_auth_credentials_store = "file"`. A keyring is a
 good general choice for Codex CLI, but this internal endpoint cannot be called
 without a bearer token, and the bridge must not extract it from the OS
 keychain through an unofficial workaround.
+
+The selected authentication file follows `--auth-path`, `CODEX_AUTH_PATH`,
+`$CODEX_HOME/auth.json`, then `~/.codex/auth.json`. After a 401, a file with
+a different name can be used again once its token has been replaced externally.
 
 All variable request constants are centralized in
 `src/codex_stt_bridge/constants.py`.

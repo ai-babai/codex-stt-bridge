@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.2.2 — 2026-12-05
+
+- Bound transcription, OAuth refresh and the single retry to one time budget.
+- Refresh the selected file-backed Codex profile and retry only with a changed
+  token for the same account. Read app-server pipes on Windows.
+- Release BB plugin 0.1.1 with the updated SDK and lockfile, a 25 MiB input
+  limit, explicit failure messages, and process-tree cleanup on cancellation.
 
 - Added an optional BB 0.48+ voice-input plugin that invokes the existing
   `codex-stt` CLI on the BB server, with private temporary files, cancellation,

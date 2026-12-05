@@ -116,18 +116,23 @@ Or write it to stdout:
 Optional arguments:
 
 - `--auth-path` — a non-default path to Codex `auth.json`;
-- `--timeout` — HTTPS request timeout in seconds;
+- `--timeout` — total time in seconds for the request, OAuth refresh and one retry (default 90, maximum 86,400);
 - `--language` — accepted for agent compatibility; the backend currently
   detects the language automatically, so the value is not sent.
 
 Environment variables:
 
 - `CODEX_AUTH_PATH` — alternative path to the Codex auth file;
-- `CODEX_CLI_PATH` — path to Codex CLI for refreshing an expired OAuth
-  session.
+- `CODEX_HOME` — Codex profile directory, used when no explicit auth path is set;
+- `CODEX_CLI_PATH` — path to the Codex executable (`codex.exe` on Windows).
+
+On a 401, the bridge asks Codex to refresh only the profile that owns the
+selected `auth.json`. A file with a different name can be read with
+`--auth-path` while its token is valid. On Windows, use the native Codex
+executable for refresh and keep the auth file in a private user directory.
 
 The command returns a non-zero exit code on failure. A successful output file
-is written atomically with mode `0600`.
+is written atomically with mode `0600` on POSIX.
 
 Exit codes:
 
