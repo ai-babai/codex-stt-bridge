@@ -14,7 +14,18 @@ refresh соответствует официальному протоколу
 
 ## Проверенная матрица
 
-Последний live smoke: `2026-08-21`.
+Bridge 0.2.2 проверен 05.12.2026:
+
+- macOS 15.8.1 и BB 0.51.0 с плагином 0.1.1 распознали синтетические
+  русские WebM/Opus и M4A/AAC через настроенный голосовой сервис BB.
+- На Linux ARM64 и x86_64 прошли установка wheel и граничные проверки
+  на Python 3.11.
+- На нативном Windows 11 x64 прошли установка wheel, проверка каналов app-server
+  и отмены записи в BB на Python 3.14 и Node.js 22 с тестовыми ответами.
+
+В проверках 0.2.2 на macOS использовалась действующая OAuth-сессия.
+Истечение токена имитировали в граничных сценариях. Ниже приведена предыдущая
+проверка живого OAuth refresh.
 
 | Компонент | Проверенная версия/форма |
 | --- | --- |
@@ -48,7 +59,7 @@ WebM/Opus и WAV. Это проверка транскрибации; refresh и
 | Body | `multipart/form-data` |
 | File field | `file` |
 | Success response | JSON object with string field `text` |
-| OAuth refresh | Stdio-handshake Codex app-server: `initialize` → `initialized` → `account/read` с `refreshToken: true` |
+| OAuth refresh | Stdio-handshake Codex app-server в выбранном профиле с файловым хранилищем. Bridge повторяет запрос один раз после смены токена того же аккаунта. |
 
 Bridge поддерживает только `cli_auth_credentials_store = "file"`. Keyring
 является хорошим общим выбором для Codex CLI, но текущий внутренний endpoint
@@ -57,6 +68,10 @@ OS keychain обходным способом.
 
 Все изменяемые request constants находятся в
 `src/codex_stt_bridge/constants.py`.
+
+Путь выбирается по порядку `--auth-path`, `CODEX_AUTH_PATH`,
+`$CODEX_HOME/auth.json`, `~/.codex/auth.json`. После HTTP 401 файл с другим
+именем снова доступен, когда его токен обновится вне bridge.
 
 ## Основные точки возможной поломки
 

@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-codex-stt-bridge",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "engines": {
     "bb": ">=0.48",
@@ -14,7 +14,7 @@
     "skills": []
   },
   "devDependencies": {
-    "@get-bb/plugin-sdk": "0.6.94",
+    "@get-bb/plugin-sdk": "0.6.216",
     "@types/node": "^22.0.0",
     "typescript": "^5.7.0"
   }

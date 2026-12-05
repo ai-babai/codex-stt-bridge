@@ -1,19 +1,16 @@
-"""Codex Desktop transcription client."""
+"""Transcribe with one time budget shared by the request, refresh, and retry."""
 
 from __future__ import annotations
 
 import json
-import mimetypes
-import platform
-import uuid
+import subprocess
+import sys
+import time
 from pathlib import Path
-from typing import Any
-from urllib.error import HTTPError, URLError
-from urllib.parse import urlparse
-from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from codex_stt_bridge.auth import (
     AuthError,
+    AuthTimeout,
     CodexCredentials,
     default_auth_path,
     read_credentials,
@@ -22,138 +19,65 @@ from codex_stt_bridge.auth import (
 from codex_stt_bridge.constants import (
     DEFAULT_MAX_AUDIO_BYTES,
     DEFAULT_TIMEOUT_SECONDS,
-    MAX_RESPONSE_BYTES,
-    MULTIPART_FILE_FIELD,
-    ORIGINATOR,
-    RESPONSE_TEXT_FIELD,
-    SUPPORTED_AUDIO_SUFFIXES,
-    TRANSCRIPTION_ENDPOINT,
-    TRANSCRIPTION_HOST,
+    MAX_TIMEOUT_SECONDS,
+    SUPPORTED_AUDIO_TYPES,
 )
-
-
-class TranscriptionError(RuntimeError):
-    """A safe, user-facing transcription failure."""
+from codex_stt_bridge.errors import TranscriptionError as TranscriptionError
 
 
 class UnauthorizedError(TranscriptionError):
     """The cached Codex access token is no longer accepted."""
 
 
-class _RejectRedirects(HTTPRedirectHandler):
-    """Fail closed so credential headers never follow an HTTP redirect."""
-
-    def redirect_request(
-        self,
-        req: Request,
-        fp: Any,
-        code: int,
-        msg: str,
-        headers: Any,
-        newurl: str,
-    ) -> None:
-        return None
-
-
-def _content_type(audio_path: Path) -> str:
-    overrides = {
-        ".oga": "audio/ogg",
-        ".ogg": "audio/ogg",
-        ".opus": "audio/ogg",
-        ".m4a": "audio/mp4",
-        ".mp4": "audio/mp4",
-        ".webm": "audio/webm",
-    }
-    return overrides.get(
-        audio_path.suffix.lower(),
-        mimetypes.guess_type(audio_path.name)[0] or "application/octet-stream",
-    )
-
-
-def _safe_filename(audio_path: Path) -> str:
-    filename = audio_path.name
-    for unsafe in ("\\", '"', "\r", "\n"):
-        filename = filename.replace(unsafe, "_")
-    return filename or "audio"
-
-
-def _multipart_body(audio_path: Path) -> tuple[bytes, str]:
-    boundary = f"----codex-stt-bridge-{uuid.uuid4().hex}"
-    prefix = (
-        f"--{boundary}\r\n"
-        f'Content-Disposition: form-data; name="{MULTIPART_FILE_FIELD}"; '
-        f'filename="{_safe_filename(audio_path)}"\r\n'
-        f"Content-Type: {_content_type(audio_path)}\r\n\r\n"
-    ).encode()
-    suffix = f"\r\n--{boundary}--\r\n".encode()
-    return prefix + audio_path.read_bytes() + suffix, boundary
-
-
-def _validate_endpoint() -> None:
-    parsed = urlparse(TRANSCRIPTION_ENDPOINT)
-    if parsed.scheme != "https" or parsed.hostname != TRANSCRIPTION_HOST:
-        raise TranscriptionError(
-            "Refusing to send Codex credentials to an unexpected endpoint"
-        )
-
-
 def _request_transcript(
     audio_path: Path,
     credentials: CodexCredentials,
     *,
-    timeout: float,
+    deadline: float,
+    max_audio_bytes: int,
 ) -> str:
-    _validate_endpoint()
-    body, boundary = _multipart_body(audio_path)
-    system = platform.system() or "unknown"
-    machine = platform.machine() or "unknown"
-
-    request = Request(
-        TRANSCRIPTION_ENDPOINT,
-        data=body,
-        method="POST",
-        headers={
-            "Authorization": f"Bearer {credentials.access_token}",
-            "ChatGPT-Account-Id": credentials.account_id,
-            "originator": ORIGINATOR,
-            "User-Agent": f"Codex Desktop/unknown ({system}; {machine})",
-            "Content-Type": f"multipart/form-data; boundary={boundary}",
-            "Accept": "application/json",
-        },
-    )
-
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TranscriptionError("Codex transcription timed out", kind="timeout")
+    payload = json.dumps(
+        [
+            str(audio_path),
+            [credentials.access_token, credentials.account_id],
+            remaining,
+            max_audio_bytes,
+        ]
+    ).encode("ascii")
     try:
-        opener = build_opener(_RejectRedirects())
-        with opener.open(request, timeout=timeout) as response:
-            response_data = response.read(MAX_RESPONSE_BYTES + 1)
-    except HTTPError as exc:
-        if exc.code == 401:
-            raise UnauthorizedError("Codex auth expired") from exc
+        # A socket timeout alone cannot bound DNS, uploads, or trickling response bytes.
+        worker = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-c",
+                "import runpy, sys; sys.path.insert(0, sys.argv[1]); "
+                "runpy.run_module('codex_stt_bridge._network', run_name='__main__')",
+                str(Path(__file__).resolve().parents[1]),
+            ],
+            input=payload,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=max(0.0, deadline - time.monotonic()),
+            check=True,
+        )
+        result = json.loads(worker.stdout)
+    except subprocess.TimeoutExpired as exc:
         raise TranscriptionError(
-            f"Codex transcription backend returned HTTP {exc.code}"
+            "Codex transcription timed out", kind="timeout"
         ) from exc
-    except URLError as exc:
-        raise TranscriptionError(
-            f"Codex transcription backend is unavailable: {exc.reason}"
-        ) from exc
-
-    if len(response_data) > MAX_RESPONSE_BYTES:
-        raise TranscriptionError("Codex transcription response is unexpectedly large")
-
-    try:
-        payload = json.loads(response_data)
-        text = payload[RESPONSE_TEXT_FIELD]
-    except (json.JSONDecodeError, KeyError, TypeError) as exc:
-        raise TranscriptionError(
-            "Codex transcription backend returned an incompatible response"
-        ) from exc
-
-    if not isinstance(text, str):
-        raise TranscriptionError("Codex transcription response has no text")
-    transcript = text.strip()
-    if not transcript:
-        raise TranscriptionError("Codex transcription response is empty")
-    return transcript
+    except (OSError, subprocess.CalledProcessError, ValueError) as exc:
+        raise TranscriptionError("Codex transcription worker failed") from exc
+    if "text" in result and isinstance(text := result["text"], str):
+        return text
+    if result["kind"] == "unauthorized":
+        raise UnauthorizedError(
+            "Codex rejected the login. Run codex login for this profile.", kind="auth"
+        )
+    raise TranscriptionError(result["message"], kind=result["kind"])
 
 
 def transcribe_audio(
@@ -163,38 +87,54 @@ def transcribe_audio(
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     max_audio_bytes: int = DEFAULT_MAX_AUDIO_BYTES,
 ) -> str:
+    if not 0 < timeout <= MAX_TIMEOUT_SECONDS:
+        raise ValueError(
+            f"timeout must be above 0 and at most {MAX_TIMEOUT_SECONDS} seconds"
+        )
+    deadline = time.monotonic() + timeout
     audio_path = audio_path.expanduser().resolve()
     if not audio_path.is_file():
-        raise TranscriptionError(f"Audio file does not exist: {audio_path}")
+        raise TranscriptionError(
+            f"Audio file does not exist: {audio_path}", kind="input"
+        )
 
     size = audio_path.stat().st_size
     if size == 0:
-        raise TranscriptionError("Audio file is empty")
+        raise TranscriptionError("Audio file is empty", kind="input")
     if size > max_audio_bytes:
         limit_mib = max_audio_bytes // (1024 * 1024)
-        raise TranscriptionError(f"Audio file exceeds the {limit_mib} MiB limit")
-    if audio_path.suffix.lower() not in SUPPORTED_AUDIO_SUFFIXES:
-        supported = ", ".join(sorted(SUPPORTED_AUDIO_SUFFIXES))
+        raise TranscriptionError(
+            f"Audio file exceeds the {limit_mib} MiB limit", kind="too_large"
+        )
+    if audio_path.suffix.lower() not in SUPPORTED_AUDIO_TYPES:
+        supported = ", ".join(sorted(SUPPORTED_AUDIO_TYPES))
         raise TranscriptionError(
             f"Unsupported audio extension {audio_path.suffix or '<none>'}; "
-            f"expected one of: {supported}"
+            f"expected one of: {supported}",
+            kind="unsupported_audio",
         )
 
-    resolved_auth_path = (auth_path or default_auth_path()).expanduser()
+    resolved_auth_path = (auth_path or default_auth_path()).expanduser().resolve()
     try:
-        credentials = read_credentials(resolved_auth_path)
-        try:
-            return _request_transcript(
-                audio_path,
-                credentials,
-                timeout=timeout,
-            )
-        except UnauthorizedError:
-            refreshed = refresh_credentials(resolved_auth_path)
-            return _request_transcript(
-                audio_path,
-                refreshed,
-                timeout=timeout,
-            )
-    except AuthError as exc:
-        raise TranscriptionError(str(exc)) from exc
+        return _transcribe_with_refresh(
+            audio_path, resolved_auth_path, deadline, max_audio_bytes
+        )
+    except AuthTimeout as exc:
+        raise TranscriptionError(str(exc), kind="timeout") from exc
+    except (AuthError, UnauthorizedError) as exc:
+        raise TranscriptionError(str(exc), kind="auth") from exc
+
+
+def _transcribe_with_refresh(
+    audio_path: Path, auth_path: Path, deadline: float, max_audio_bytes: int
+) -> str:
+    credentials = read_credentials(auth_path)
+    try:
+        return _request_transcript(
+            audio_path, credentials, deadline=deadline, max_audio_bytes=max_audio_bytes
+        )
+    except UnauthorizedError:
+        refreshed = refresh_credentials(auth_path, credentials, deadline=deadline)
+    return _request_transcript(
+        audio_path, refreshed, deadline=deadline, max_audio_bytes=max_audio_bytes
+    )

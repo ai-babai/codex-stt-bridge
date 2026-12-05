@@ -50,8 +50,13 @@ private temporary directory (0700) with an input file created as 0600.
 The CLI writes the transcript as 0600. Both files are removed after success,
 failure or cancellation. Child stdout/stderr is captured and discarded;
 errors returned to BB contain neither child output nor transcript text.
-Input is limited to 50 MiB, transcript output to 1 MiB, and the subprocess to
-240 seconds, including the CLI's possible OAuth refresh and retry.
+Input is limited to 25 MiB and transcript output to 1 MiB. The CLI has
+60 seconds for transcription, OAuth refresh and one retry. The plugin gives
+the subprocess 65 seconds and stops its process tree on timeout or cancellation.
+
+Use CLI 0.2.2 or newer for categorized errors and the shared deadline. On
+Windows set the absolute path to the venv’s `Scripts/codex-stt.exe` and use a
+private per-user temp directory. The numeric permissions above apply to POSIX.
 
 No additional HTTP server, listening port, Platform API key, local STT model
 or automatic fallback is added. Audio still leaves the computer for the
